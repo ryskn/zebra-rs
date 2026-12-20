@@ -1,0 +1,59 @@
+{
+  "base": [
+    "upstream/main",
+    "origin/main"
+  ],
+  "steps": [
+    {
+      "name": "cargo fmt",
+      "argv": [
+        "cargo",
+        "fmt",
+        "--all",
+        "--",
+        "--check"
+      ],
+      "on": [
+        ".rs"
+      ],
+      "fix": "run `cargo fmt --all`.",
+      "tail": 40
+    },
+    {
+      "name": "cargo clippy",
+      "argv": [
+        "cargo",
+        "clippy",
+        "{cargo-packages}",
+        "--all-targets",
+        "--",
+        "-D",
+        "warnings"
+      ],
+      "on": [
+        ".rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".proto"
+      ]
+    },
+    {
+      "name": "cargo test",
+      "argv": [
+        "cargo",
+        "test",
+        "{cargo-packages}"
+      ],
+      "on": [
+        ".rs",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".proto"
+      ],
+      "cargoExclude": [
+        "bdd"
+      ],
+      "tail": 80
+    }
+  ]
+}

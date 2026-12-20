@@ -60,5 +60,5 @@ The older bash CLI tests under `vty/build/tests/` (created by `make -C vty`, run
 - Create a feature git branch when starting any new development or source-code change.
 - Run `cargo fmt --all` (or `make format`) after changing any `*.rs` file.
 - `python3 tools/slop-gate/check.py full` must pass before work is finished; it checks only what changed since upstream main. Its messages say how to fix each finding. New non-doc comments and new `#[allow]`/`#[expect]` are rejected.
-- When a review correction could recur, turn it into a rule in `tools/slop-gate/check.py` (with a case in its `SAMPLE`) or a clippy lint, instead of adding a sentence here.
+- When a review correction could recur, turn it into a rule in `tools/slop-gate/check.py` (with a case in its `SAMPLES`) or a clippy lint, instead of adding a sentence here.
 - Put test files in a `tests/` directory of their source directory, never beside the code as `*_tests.rs`: e.g. `bgp/tests/igp_metric.rs`, attached by its parent with `#[cfg(test)] #[path = "tests/igp_metric.rs"] mod igp_metric_tests;` so `use super::*` still reaches private items.

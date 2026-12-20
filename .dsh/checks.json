@@ -10,11 +10,11 @@
     "full"
   ],
   "protected": [
-    ".dsh/checks.json"
+    ".dsh/checks.json",
+    "tools/slop-gate/gate.json"
   ],
   "denyCommands": [
     "--no-verify",
-    "SLOP_GATE_TESTS=0",
     "SLOP_GATE_BASE="
   ]
 }
