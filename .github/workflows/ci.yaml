@@ -32,6 +32,21 @@ jobs:
       - name: Format check
         run: cargo fmt --all -- --check
 
+  slop-gate:
+    name: slop gate rules
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Rules on the lines this pull request adds
+        env:
+          SLOP_GATE_BASE: origin/${{ github.base_ref }}
+        run: python3 tools/slop-gate/check.py rules
+
   clippy:
     name: cargo clippy
     runs-on: ubuntu-22.04

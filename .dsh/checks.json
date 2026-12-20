@@ -1,0 +1,20 @@
+{
+  "fast": [
+    "python3",
+    "tools/slop-gate/check.py",
+    "fast"
+  ],
+  "full": [
+    "python3",
+    "tools/slop-gate/check.py",
+    "full"
+  ],
+  "protected": [
+    ".dsh/checks.json"
+  ],
+  "denyCommands": [
+    "--no-verify",
+    "SLOP_GATE_TESTS=0",
+    "SLOP_GATE_BASE="
+  ]
+}
