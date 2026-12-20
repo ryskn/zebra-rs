@@ -5,13 +5,18 @@
   check.py rules          rules on everything changed since the base (what CI runs)
   check.py full           rules, then the steps of gate.json that the change touches
   check.py selftest       prove that the rules still reject known-bad input
+  check.py audit [PATH..] count what the rules would reject in existing code; list it under PATH
 
 The rules look only at lines added since the merge base with the main branch,
-so existing code passes and nothing new gets in.
+so existing code passes and nothing new gets in. gate.json configures the rest:
+"exclude" (paths no rule or step looks at), "boundaries" (forbidden imports),
+"instructions" (size and tone of agent instruction files) and "steps".
 """
+import fnmatch
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -37,6 +42,31 @@ FIX = {
         "Do not silence a lint, type error or check locally. Change the code so it passes. "
         "If the rule is wrong for the whole project, stop and ask the user to change the project configuration."
     ),
+    "no-sorry": (
+        "A proof with sorry or admit proves nothing. Finish the proof, or remove the theorem and report that it is unproved "
+        "and whether a counterexample or a tool limit stopped you."
+    ),
+    "no-axiom": (
+        "A new axiom (or native_decide, which adds one) makes every theorem that uses it unverified. "
+        "Prove the statement, or state it as a hypothesis of the theorems that need it."
+    ),
+    "no-cross-import": (
+        "This directory must not depend on that one; gate.json lists the boundary and its reason. "
+        "Move the shared code to a place both may import, or call through the interface the boundary allows."
+    ),
+    "no-excuse-prose": (
+        "Instruction files must not record excuses or stopgaps. Fix the cause in code, "
+        "or turn the correction into a rule in check.py or a linter rule."
+    ),
+    "instruction-budget": (
+        "This instruction file grew past its line budget in gate.json. Prose is the last resort: "
+        "replace sentences with a deterministic check, or delete lines that a check already enforces."
+    ),
+    "missing-tool": (
+        "A gate step cannot start because its program is not on the PATH of the process running this check. "
+        "Do not remove the step. Stop and tell the user: the tool must be installed, or its directory added to the "
+        "slop-gate plugin's extraPath."
+    ),
 }
 
 EXCUSE = re.compile(
@@ -53,9 +83,16 @@ PY_STRING = re.compile(r"(?i)(?:rb|br|rf|fr|[rbuf])?(\"\"\"|'''|\"|')")
 IDENT = re.compile(r"[A-Za-z0-9_]")
 GO_DECL = re.compile(r"(func|type|var|const|package)\b")
 GO_DIRECTIVE = re.compile(r"//(go:|export |line )|// \+build")
+LEAN_SORRY = re.compile(r"\b(sorry|admit)\b")
+LEAN_AXIOM = re.compile(r"^\s*(?:(?:private|protected|noncomputable|unsafe)\s+)*axiom\b|\bnative_decide\b")
+IMPORT = re.compile(
+    r"^\s*(?:import|from|use|pub\s+use|pub\s*\([^)]*\)\s*use|mod|extern\s+crate|export\b.*\bfrom|#\s*include|open)\b"
+    r"|\brequire\s*\(|\bimport\s*\("
+)
+GO_IMPORT_ROW = re.compile(r"^\s*(?:[\w.]+\s+)?\"[^\"]+\"\s*$")
 BACKTICK = chr(96)
 
-LANGUAGE = {".rs": "rust", ".go": "go", ".py": "python", ".pyi": "python"}
+LANGUAGE = {".rs": "rust", ".go": "go", ".py": "python", ".pyi": "python", ".lean": "lean"}
 for _suffix in (".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs", ".c", ".h", ".cc", ".cpp", ".hpp", ".java", ".kt", ".swift"):
     LANGUAGE[_suffix] = "c"
 
@@ -86,6 +123,8 @@ def lex(text, language):
         return end
 
     python = language == "python"
+    lean = language == "lean"
+    slashes = not python and not lean
     while i < n:
         c = text[i]
         if c == "\n":
@@ -97,7 +136,34 @@ def lex(text, language):
             comments.append((line, line, False, text[i:end]))
             blank(i, end)
             i = end
-        elif not python and text.startswith("//", i):
+        elif lean and text.startswith("--", i):
+            end = text.find("\n", i)
+            end = n if end == -1 else end
+            comments.append((line, line, False, text[i:end]))
+            blank(i, end)
+            i = end
+        elif lean and text.startswith("/-", i):
+            depth = 1
+            j = i + 2
+            while j < n and depth:
+                if text.startswith("/-", j):
+                    depth += 1
+                    j += 2
+                elif text.startswith("-/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            body = text[i:j]
+            last = line + body.count("\n")
+            comments.append((line, last, body.startswith(("/--", "/-!")), body))
+            blank(i, j)
+            line = last
+            i = j
+        elif lean and c == "'" and i + 2 < n and text[i + 2] == "'":
+            blank(i + 1, i + 2)
+            i += 3
+        elif slashes and text.startswith("//", i):
             end = text.find("\n", i)
             end = n if end == -1 else end
             body = text[i:end]
@@ -105,7 +171,7 @@ def lex(text, language):
             comments.append((line, line, doc, body))
             blank(i, end)
             i = end
-        elif not python and text.startswith("/*", i):
+        elif slashes and text.startswith("/*", i):
             depth = 1
             j = i + 2
             while j < n and depth:
@@ -200,8 +266,40 @@ def go_doc_lines(comments, rows):
     return doc
 
 
-def findings_for(path, text, added):
+def excluded(rel, gate):
+    """True when gate.json takes the path out of the gate: generated, vendored or copied code."""
+    for pattern in gate.get("exclude", []):
+        prefix = pattern.rstrip("/") + "/"
+        if rel == pattern or rel.startswith(prefix) or fnmatch.fnmatch(rel, pattern):
+            return True
+    return False
+
+
+def under(rel, prefixes):
+    return any(rel == p or rel.startswith(p.rstrip("/") + "/") for p in prefixes)
+
+
+def boundary_findings(path, language, rows, code_rows, added, gate):
+    found = []
+    for boundary in gate.get("boundaries", []):
+        if not under(path, [boundary["from"]]):
+            continue
+        for number, row in enumerate(rows, 1):
+            if number not in added:
+                continue
+            code = code_rows[number - 1] if number <= len(code_rows) else ""
+            if not (IMPORT.search(code) or (language == "go" and GO_IMPORT_ROW.match(row))):
+                continue
+            hit = next((needle for needle in boundary["deny"] if needle in row), None)
+            if hit is not None:
+                why = boundary.get("why", "")
+                found.append((path, number, "no-cross-import", (row.strip()[:80] + (" -- " + why if why else ""))[:160]))
+    return found
+
+
+def findings_for(path, text, added, gate=None):
     """Rule violations on the added lines of one source file, as (path, line, rule, excerpt)."""
+    gate = gate or {}
     language = language_of(path)
     if language is None:
         return []
@@ -224,6 +322,15 @@ def findings_for(path, text, added):
         for number, row in enumerate(code.splitlines(), 1):
             if number in added and RUST_ALLOW.search(row):
                 found.append((path, number, "no-allow", row.strip()[:100]))
+    if language == "lean":
+        for number, row in enumerate(code.splitlines(), 1):
+            if number not in added:
+                continue
+            if LEAN_SORRY.search(row):
+                found.append((path, number, "no-sorry", row.strip()[:100]))
+            if LEAN_AXIOM.search(row):
+                found.append((path, number, "no-axiom", row.strip()[:100]))
+    found += boundary_findings(path, language, rows, code.splitlines(), added, gate)
     return sorted(found, key=lambda f: f[1])
 
 
@@ -262,22 +369,56 @@ def added_lines(base, rel):
     return added
 
 
-def changed_files(base):
+def changed_files(base, gate):
     names = git("diff", "--name-only", "--diff-filter=ACMR", base).stdout.splitlines()
     names += git("ls-files", "--others", "--exclude-standard").stdout.splitlines()
-    return sorted(set(names))
+    return sorted(rel for rel in set(names) if not excluded(rel, gate))
 
 
-def rule_findings(base, files):
+def instruction_findings(base, rel, text, added, gate):
+    """Agent instruction files: no excuses on added lines, and no growth past the line budget."""
+    config = gate.get("instructions") or {}
+    if not under(rel, config.get("paths", [])):
+        return []
+    found = []
+    rows = text.splitlines()
+    for number in sorted(added):
+        if number <= len(rows) and EXCUSE.search(rows[number - 1]):
+            found.append((rel, number, "no-excuse-prose", rows[number - 1].strip()[:100]))
+    budget = config.get("maxLines")
+    if budget and len(rows) > budget:
+        before = git("show", f"{base}:{rel}") if base else None
+        was = before.stdout.count("\n") if before is not None and before.returncode == 0 else 0
+        if len(rows) > was:
+            found.append((rel, 1, "instruction-budget", f"{len(rows)} lines, budget {budget}, was {was}"))
+    return found
+
+
+def rule_findings(base, files, gate):
     found = []
     for rel in files:
-        if language_of(rel) is None:
+        if excluded(rel, gate):
+            continue
+        instruction = under(rel, (gate.get("instructions") or {}).get("paths", []))
+        if language_of(rel) is None and not instruction:
             continue
         added = added_lines(base, rel)
         if not added:
             continue
         with open(os.path.join(ROOT, rel), encoding="utf-8", errors="replace") as handle:
-            found += findings_for(rel, handle.read(), added)
+            text = handle.read()
+        found += findings_for(rel, text, added, gate)
+        if instruction:
+            found += instruction_findings(base, rel, text, added, gate)
+    return found
+
+
+def missing_tools(gate):
+    found = []
+    for step in gate.get("steps", []):
+        program = step["argv"][0]
+        if shutil.which(program) is None and not os.path.isfile(os.path.join(ROOT, step.get("cwd", ""), program)):
+            found.append(("gate.json", 1, "missing-tool", f"step '{step['name']}' needs '{program}'; PATH={os.environ.get('PATH', '')}"))
     return found
 
 
@@ -293,8 +434,19 @@ def report_rules(found):
     return False
 
 
+def workspace_members():
+    """Names of the root workspace's packages; None when cargo cannot say."""
+    done = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT, capture_output=True, text=True)
+    if done.returncode != 0:
+        return None
+    return {package["name"] for package in json.loads(done.stdout)["packages"]}
+
+
 def cargo_packages(files):
-    """Cargo packages owning the changed files; None means the whole workspace."""
+    """Root-workspace packages owning the changed files; None means the whole workspace.
+
+    Crates outside the root workspace are left out: `cargo -p` cannot address them, so they need a step with their own cwd.
+    """
     names = set()
     for rel in files:
         if rel in ("Cargo.toml", "Cargo.lock"):
@@ -309,7 +461,8 @@ def cargo_packages(files):
                     names.add(m.group(1))
                     break
             folder = os.path.dirname(folder)
-    return names
+    members = workspace_members() if names else None
+    return names if members is None else names & members
 
 
 def expand(step, files):
@@ -334,7 +487,15 @@ def expand(step, files):
 
 
 def run_step(step, argv):
-    done = subprocess.run(argv, cwd=os.path.join(ROOT, step.get("cwd", "")), capture_output=True, text=True)
+    try:
+        done = subprocess.run(
+            argv, cwd=os.path.join(ROOT, step.get("cwd", "")), capture_output=True, text=True, timeout=step.get("timeout")
+        )
+    except FileNotFoundError:
+        return True
+    except subprocess.TimeoutExpired:
+        print(f"\n[{step['name']}] did not finish in {step['timeout']} s: {' '.join(argv)}")
+        return False
     output = (done.stdout + done.stderr).rstrip()
     if done.returncode == 0 and not (step.get("failOnOutput") and output):
         return True
@@ -354,25 +515,61 @@ def to_rel(path):
 
 
 def fast(paths):
+    gate = load_gate()
     files = [rel for rel in map(to_rel, paths) if not rel.startswith("..")]
-    return report_rules(rule_findings(base_commit(), files))
+    return report_rules(missing_tools(gate) + rule_findings(base_commit(), files, gate))
 
 
 def rules():
+    gate = load_gate()
     base = base_commit()
-    return selftest(quiet=True) and report_rules(rule_findings(base, changed_files(base)))
+    return selftest(quiet=True) and report_rules(rule_findings(base, changed_files(base, gate), gate))
 
 
 def full():
+    gate = load_gate()
     ok = selftest(quiet=True)
     base = base_commit()
-    files = changed_files(base)
-    ok = report_rules(rule_findings(base, files)) and ok
-    for step in load_gate().get("steps", []):
+    files = changed_files(base, gate)
+    ok = report_rules(missing_tools(gate) + rule_findings(base, files, gate)) and ok
+    for step in gate.get("steps", []):
         argv = expand(step, files)
         if argv is not None:
             ok = run_step(step, argv) and ok
     return ok
+
+
+def audit(prefixes):
+    """Count what the rules would reject if every existing line were new; never fails."""
+    gate = load_gate()
+    wanted = [rel for rel in map(to_rel, prefixes) if not rel.startswith("..")]
+    found = []
+    for rel in git("ls-files").stdout.splitlines():
+        if excluded(rel, gate) or language_of(rel) is None or (wanted and not under(rel, wanted)):
+            continue
+        full_path = os.path.join(ROOT, rel)
+        if not os.path.isfile(full_path):
+            continue
+        with open(full_path, encoding="utf-8", errors="replace") as handle:
+            text = handle.read()
+        found += findings_for(rel, text, set(range(1, text.count("\n") + 2)), gate)
+    by_rule = {}
+    by_file = {}
+    for path, _, rule, _ in found:
+        by_rule[rule] = by_rule.get(rule, 0) + 1
+        by_file[path] = by_file.get(path, 0) + 1
+    print(f"slop-gate audit: {len(found)} existing findings in {len(by_file)} files (not failures; new lines are what the gate rejects)")
+    for rule, count in sorted(by_rule.items(), key=lambda item: -item[1]):
+        print(f"  {count:7d}  {rule}")
+    print("most findings:")
+    for path, count in sorted(by_file.items(), key=lambda item: -item[1])[:20]:
+        print(f"  {count:7d}  {path}")
+    if wanted:
+        for path, line, rule, excerpt in found[:200]:
+            print(f"{path}:{line}: [{rule}] {excerpt}")
+        if len(found) > 200:
+            print(f"... and {len(found) - 200} more")
+    return True
 
 
 SAMPLES = {
@@ -399,14 +596,26 @@ SAMPLES = {
         "    '''Doc.'''\n    s = 'a # b'  # trailing\n    return r\"\\\\\" + s\n# stray\n",
         [(3, "no-allow"), (8, "no-comment"), (10, "no-comment")],
     ),
+    "sample.lean": (
+        "/-- Doc. -/\ntheorem t : True := by\n  sorry -- later\n/- note -/\naxiom bad : False\n"
+        "def s := \"sorry -- not\"\ntheorem u : True := by native_decide\ndef x' := 'a'\n/-! Module doc. -/\n",
+        [(3, "no-comment"), (3, "no-sorry"), (4, "no-comment"), (5, "no-axiom"), (7, "no-axiom")],
+    ),
+    "app/renderer/view.ts": (
+        "import { db } from \"../main/db\";\nimport { local } from \"./local\";\nconst note = \"../main/ is only text here\";\n"
+        "const lazy = await import(\"../main/lazy\");\n",
+        [(1, "no-cross-import"), (4, "no-cross-import")],
+    ),
+    "app/main/db.ts": ("import { other } from \"../main/other\";\n", []),
 }
+SAMPLE_GATE = {"boundaries": [{"from": "app/renderer/", "deny": ["/main/"], "why": "renderer must not load main-process code"}]}
 
 
 def selftest(quiet=False):
     ok = True
     for path, (text, expected) in SAMPLES.items():
-        got = [(line, rule) for _, line, rule, _ in findings_for(path, text, set(range(1, 40)))]
-        if got != expected or findings_for(path, text, set()) != []:
+        got = [(line, rule) for _, line, rule, _ in findings_for(path, text, set(range(1, 40)), SAMPLE_GATE)]
+        if got != expected or findings_for(path, text, set(), SAMPLE_GATE) != []:
             print(f"[selftest] {path}: expected {expected}, got {got}")
             ok = False
     if not ok:
@@ -425,6 +634,8 @@ def main(argv):
         ok = full()
     elif argv[1:] == ["selftest"]:
         ok = selftest()
+    elif len(argv) >= 2 and argv[1] == "audit":
+        ok = audit(argv[2:])
     else:
         sys.exit(__doc__)
     sys.exit(0 if ok else 1)

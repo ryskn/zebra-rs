@@ -3,6 +3,17 @@
     "upstream/main",
     "origin/main"
   ],
+  "exclude": [
+    "formal/rust/*/src/extracted.rs",
+    "formal/ZebraAeneas/Srv6Isis/IsisSrv6.lean"
+  ],
+  "boundaries": [],
+  "instructions": {
+    "paths": [
+      "AGENTS.md"
+    ],
+    "maxLines": 200
+  },
   "steps": [
     {
       "name": "cargo fmt",
@@ -54,6 +65,23 @@
         "bdd"
       ],
       "tail": 80
+    },
+    {
+      "name": "lake build",
+      "argv": [
+        "lake",
+        "build"
+      ],
+      "cwd": "formal",
+      "on": [
+        ".lean",
+        "formal/lake-manifest.json",
+        "formal/lean-toolchain",
+        "formal/rust/"
+      ],
+      "tail": 80,
+      "timeout": 1800,
+      "fix": "the Lean proofs no longer build; if Rust under formal/rust changed, regenerate with the steps in /home/ryskn/Zebra-rs/formal-aeneas/RECIPE.md, then repair the proofs."
     }
   ]
 }
