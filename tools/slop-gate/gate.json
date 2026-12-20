@@ -70,7 +70,8 @@
       "name": "lake build",
       "argv": [
         "lake",
-        "build"
+        "build",
+        "Srv6Isis"
       ],
       "cwd": "formal",
       "on": [
@@ -81,7 +82,7 @@
       ],
       "tail": 80,
       "timeout": 1800,
-      "fix": "the Lean proofs no longer build; if Rust under formal/rust changed, regenerate with the steps in /home/ryskn/Zebra-rs/formal-aeneas/RECIPE.md, then repair the proofs."
+      "fix": "the Lean proofs no longer build; if Rust under formal/rust changed, regenerate with the steps in /home/ryskn/Zebra-rs/formal-aeneas/RECIPE.md, then repair the proofs. A new lean_lib must be added to this step's argv by the user."
     }
   ]
 }
