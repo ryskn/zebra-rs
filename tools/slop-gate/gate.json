@@ -5,7 +5,7 @@
   ],
   "exclude": [
     "formal/rust/*/src/extracted.rs",
-    "formal/*/target-charon/*"
+    "formal/ZebraAeneas/Srv6Isis/IsisSrv6.lean"
   ],
   "boundaries": [],
   "instructions": {
@@ -65,6 +65,23 @@
         "bdd"
       ],
       "tail": 80
+    },
+    {
+      "name": "lake build",
+      "argv": [
+        "lake",
+        "build"
+      ],
+      "cwd": "formal",
+      "on": [
+        ".lean",
+        "formal/lake-manifest.json",
+        "formal/lean-toolchain",
+        "formal/rust/"
+      ],
+      "tail": 80,
+      "timeout": 1800,
+      "fix": "the Lean proofs no longer build; if Rust under formal/rust changed, regenerate with the steps in /home/ryskn/Zebra-rs/formal-aeneas/RECIPE.md, then repair the proofs."
     }
   ]
 }
