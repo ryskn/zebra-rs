@@ -3,6 +3,17 @@
     "upstream/main",
     "origin/main"
   ],
+  "exclude": [
+    "formal/rust/*/src/extracted.rs",
+    "formal/*/target-charon/*"
+  ],
+  "boundaries": [],
+  "instructions": {
+    "paths": [
+      "AGENTS.md"
+    ],
+    "maxLines": 200
+  },
   "steps": [
     {
       "name": "cargo fmt",
