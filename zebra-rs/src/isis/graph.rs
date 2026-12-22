@@ -994,6 +994,14 @@ impl ReachTopology {
             .flatten()
     }
 
+    /// The MTID the topology's SRv6 Locator TLVs carry (RFC 9352 §7.1).
+    pub(super) fn mtid(self) -> u16 {
+        match self {
+            ReachTopology::Base => 0,
+            ReachTopology::Mt2 => MtId::Ipv6Unicast.wire_id(),
+        }
+    }
+
     /// One LSP's entries in the topology, as the pairing with an
     /// interface reads them.
     fn own_entries(self, lsp: &IsisLsp) -> impl Iterator<Item = OwnEntry> {

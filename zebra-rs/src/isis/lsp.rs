@@ -1061,6 +1061,33 @@ fn srv6_algo_endx_subs(
     subs
 }
 
+/// The SRv6 Locator TLVs that advertise `locators`: one for the base
+/// topology (MTID 0) and, with `mt_v6`, one more for MT 2 with the same
+/// locators. The End.X SIDs ride on the IS Reach entries of both
+/// topologies then (TLV 22 and TLV 222) and take their topology from the
+/// entry, and RFC 9352 §8 wants each inside "a Locator with matching
+/// topology and algorithm". The Flex-Algorithm locators are in both as
+/// well: RFC 9350 §11.1 has participation in an algorithm apply to every
+/// topology of the router.
+fn srv6_locator_tlvs(locators: Vec<Srv6Locator>, mt_v6: bool) -> Vec<IsisTlv> {
+    if locators.is_empty() {
+        return Vec::new();
+    }
+    let mut mtids = vec![0];
+    if mt_v6 {
+        mtids.push(MtId::Ipv6Unicast.wire_id());
+    }
+    mtids
+        .into_iter()
+        .map(|mtid| {
+            IsisTlv::Srv6(IsisTlvSrv6 {
+                flags: prefix::Srv6TlvFlags::new().with_mtid(mtid),
+                locators: locators.clone(),
+            })
+        })
+        .collect()
+}
+
 pub fn lsp_generate(top: &mut IsisTop, level: Level, seq_floor: Option<u32>) -> Vec<IsisLsp> {
     // Fragment 0 is the anchor for the originator's per-node attributes
     // (hostname, area, capability, OL/ATT) and the only LSP whose seq is
@@ -1405,6 +1432,7 @@ pub fn lsp_generate(top: &mut IsisTop, level: Level, seq_floor: Option<u32>) -> 
     // plain IPv6 Reachability TLVs — so receivers route each one in its
     // own algorithm's constrained topology rather than over the
     // unconstrained algo-0 SPF.
+    let mt_v6 = top.config.mt_enabled && top.config.mt_topologies.contains(&MtId::Ipv6Unicast);
     let mut srv6_locators: Vec<Srv6Locator> = Vec::new();
     if let Some(locator) = top.sr_locator.as_ref()
         && let Some(end_sid) = *top.sr_end_sid
@@ -1451,12 +1479,7 @@ pub fn lsp_generate(top: &mut IsisTop, level: Level, seq_floor: Option<u32>) -> 
             })],
         });
     }
-    if !srv6_locators.is_empty() {
-        distributable.push(IsisTlv::Srv6(IsisTlvSrv6 {
-            flags: Default::default(),
-            locators: srv6_locators,
-        }));
-    }
+    distributable.extend(srv6_locator_tlvs(srv6_locators, mt_v6));
 
     // SR-MPLS Mirror Context bindings (RFC 8667 §2.4 + RFC 8679): one
     // SID/Label Binding TLV (149) with the M-flag per `dataplane: mpls`
@@ -1698,7 +1721,7 @@ pub fn lsp_generate(top: &mut IsisTop, level: Level, seq_floor: Option<u32>) -> 
     // ride here per RFC 8667 §2 (SR sub-TLVs nest inside the
     // MT-specific IS Reach for the MT they belong to). The IPv4
     // SR-MPLS AdjSid stays on TLV 22 only — that's MT 0.
-    if top.config.mt_enabled && top.config.mt_topologies.contains(&MtId::Ipv6Unicast) {
+    if mt_v6 {
         let mt2_id = MultiTopologyId::from(MtId::Ipv6Unicast.wire_id());
         let mut mt2_entries: Vec<IsisTlvExtIsReachEntry> = Vec::new();
         for (_, link) in top.links.iter() {
@@ -1918,7 +1941,6 @@ pub fn lsp_generate(top: &mut IsisTop, level: Level, seq_floor: Option<u32>) -> 
     // topology, so the plain interface metric leaf is the metric, as the
     // metric style advertises it: TLV 236 has no old-style form, and a
     // link's IPv6 prefix costs what the link does.
-    let mt_v6 = top.config.mt_enabled && top.config.mt_topologies.contains(&MtId::Ipv6Unicast);
     let mut ipv6_reach = IsisTlvIpv6Reach::default();
     // Mask + dedup, the TLV 135 discipline above: RFC 5308 prefixes
     // carry no host bits (a /64 address advertised unmasked leaks
@@ -2885,3 +2907,7 @@ mod tests {
 #[cfg(test)]
 #[path = "tests/rfc9352_sid_structure_advertise.rs"]
 mod rfc9352_sid_structure_advertise_tests;
+
+#[cfg(test)]
+#[path = "tests/rfc9352_mt2_locator.rs"]
+mod rfc9352_mt2_locator_tests;

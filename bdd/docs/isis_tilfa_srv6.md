@@ -53,4 +53,6 @@ through the r-plane rather than a plain loop-free alternate.
 | Fast-reroute survives the primary link failure (s-n1) | |
 | Promoted backup actually forwards over the SRv6 repair | |
 | A repair that is only the router's own adjacency forwards without an SRH | |
+| End.X SIDs advertised in MT 2 alone make a repair | |
+| The End.X SIDs of both topologies have a locator of theirs | |
 | Teardown topology | |

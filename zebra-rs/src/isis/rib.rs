@@ -23,7 +23,7 @@ use isis_packet::srv6::EncapType;
 
 use super::config::MtId;
 use super::flex_algo::{FadConstraints, FlexAlgoEntry};
-use super::graph::{LspMap, ReachV4, graph, graph_flex_algo, graph_mt2};
+use super::graph::{LspMap, ReachTopology, ReachV4, graph, graph_flex_algo, graph_mt2};
 use super::inst::{Isis, IsisTop, Message};
 use super::level::Level;
 use super::link::{Afi, IsisLink, LinkTop, nbr_v4_pick, v4_primary_where};
@@ -108,12 +108,14 @@ pub trait IsisRibFamily: Sized + 'static {
     ) -> (Option<u32>, Option<(SidLabelValue, LabelConfig)>, bool);
 
     /// Build the TI-LFA repair path for this family. `source` is the
-    /// SPF root, this router's vertex.
+    /// SPF root, this router's vertex. `mt2_mode` says `repair` was
+    /// computed in MT 2, whose SIDs V6 resolves it to; ignored by V4.
     fn build_repair(
         top: &mut IsisTop,
         level: Level,
         source: usize,
         repair: &spf::RepairPath,
+        mt2_mode: bool,
     ) -> Option<Self::Backup>;
 
     /// Append the destination's own prefix-SID label below the repair
@@ -230,6 +232,7 @@ impl IsisRibFamily for V4 {
         level: Level,
         source: usize,
         repair: &spf::RepairPath,
+        _mt2_mode: bool,
     ) -> Option<RepairPathMpls> {
         // Algo-0 (legacy) repair: node segments resolve to base
         // Prefix-SIDs. Per-algo repairs go through
@@ -323,9 +326,15 @@ impl IsisRibFamily for V6 {
         level: Level,
         source: usize,
         repair: &spf::RepairPath,
+        mt2_mode: bool,
     ) -> Option<RepairPathSrv6> {
         // Algo-0 (legacy) repair: node segments resolve to base End SIDs.
-        build_repair_path_srv6(top, level, source, None, repair)
+        let topology = if mt2_mode {
+            ReachTopology::Mt2
+        } else {
+            ReachTopology::Base
+        };
+        build_repair_path_srv6(top, level, topology, source, None, repair)
     }
 
     fn trunc_prefix(p: Ipv6Net) -> Ipv6Net {
@@ -1361,7 +1370,7 @@ fn build_rib_from_spf<F: IsisRibFamily>(
         let Some(repair) = repair_paths.first() else {
             continue;
         };
-        let Some(mut backup) = F::build_repair(top, level, source, repair) else {
+        let Some(mut backup) = F::build_repair(top, level, source, repair, mt2_mode) else {
             continue;
         };
         // A repair list only steers the packet to its release point
@@ -2719,7 +2728,8 @@ fn build_rib6_from_flex_algo(
         // SID for a node hop) is dropped rather than installed partial.
         if route.nhops.len() == 1
             && let Some(repair) = tilfa.get(node).and_then(|paths| paths.first())
-            && let Some(backup) = build_repair_path_srv6(top, level, source, Some(algo), repair)
+            && let Some(backup) =
+                build_repair_path_srv6(top, level, ReachTopology::Base, source, Some(algo), repair)
             && let Some(nhop) = route.nhops.values_mut().next()
         {
             nhop.backup = Some(backup);

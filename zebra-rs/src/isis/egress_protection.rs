@@ -152,7 +152,8 @@ pub struct ReceivedMirrorSid {
 
 /// Extract the SRv6 Mirror SID advertisements carried in one node's LSP
 /// TLVs: every Mirror SID sub-TLV inside an SRv6 Locator TLV, paired
-/// with each of its Protected Locators sub-sub-TLVs.
+/// with each of its Protected Locators sub-sub-TLVs. One a protector
+/// advertises in the Locator TLVs of several topologies is listed once.
 fn mirror_sids_from_tlvs(protector: IsisSysId, tlvs: &[IsisTlv]) -> Vec<ReceivedMirrorSid> {
     let mut out = Vec::new();
     for tlv in tlvs {
@@ -168,11 +169,14 @@ fn mirror_sids_from_tlvs(protector: IsisSysId, tlvs: &[IsisTlv]) -> Vec<Received
                     let IsisMirrorSub2Tlv::ProtectedLocators(pl) = sub2 else {
                         continue;
                     };
-                    out.push(ReceivedMirrorSid {
+                    let received = ReceivedMirrorSid {
                         protector,
                         mirror_sid: m.sid,
                         protected_locator: pl.locator,
-                    });
+                    };
+                    if !out.contains(&received) {
+                        out.push(received);
+                    }
                 }
             }
         }
@@ -545,6 +549,18 @@ mod tests {
                 mirror_sid: "2001:db8:a4:1::3".parse().unwrap(),
                 protected_locator: "2001:db8:a3:1::/64".parse().unwrap(),
             }]
+        );
+
+        let IsisTlv::Srv6(base) = &tlvs[0] else {
+            unreachable!()
+        };
+        let mt2 = IsisTlv::Srv6(IsisTlvSrv6 {
+            flags: prefix::Srv6TlvFlags::new().with_mtid(2),
+            ..base.clone()
+        });
+        assert_eq!(
+            mirror_sids_from_tlvs(protector, &[tlvs[0].clone(), mt2]),
+            got
         );
     }
 

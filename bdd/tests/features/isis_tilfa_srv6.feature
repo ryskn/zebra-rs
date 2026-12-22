@@ -216,6 +216,65 @@ Feature: IS-IS TI-LFA fast-reroute over SRv6 with BGP L3 service traffic
     Then kernel route "2001:db8::2" in namespace "r3" should eventually contain "dev r3-d proto isis metric 13"
     And ping from "r3" to "2001:db8::2" should eventually succeed
 
+  Scenario: End.X SIDs advertised in MT 2 alone make a repair
+    Given the test topology exists
+    # IPv6 moves to MT 2 on every router, whose repairs are computed there
+    # and made of the End.X SIDs on its TLV 222 entries. Narrow metrics
+    # take TLV 22 away, and with it the End.X SIDs of the base topology,
+    # so those are the only ones left. Each is used for the locator that
+    # its router advertises in MT 2 (RFC 9352 section 8).
+    When I apply command "set router isis multi-topology ipv6-unicast" in namespace "s"
+    And I apply command "set router isis multi-topology ipv6-unicast" in namespace "n1"
+    And I apply command "set router isis multi-topology ipv6-unicast" in namespace "n2"
+    And I apply command "set router isis multi-topology ipv6-unicast" in namespace "n3"
+    And I apply command "set router isis multi-topology ipv6-unicast" in namespace "r1"
+    And I apply command "set router isis multi-topology ipv6-unicast" in namespace "r2"
+    And I apply command "set router isis multi-topology ipv6-unicast" in namespace "r3"
+    And I apply command "set router isis multi-topology ipv6-unicast" in namespace "d"
+    And I apply command "set router isis metric-style narrow" in namespace "s"
+    And I apply command "set router isis metric-style narrow" in namespace "n1"
+    And I apply command "set router isis metric-style narrow" in namespace "n2"
+    And I apply command "set router isis metric-style narrow" in namespace "n3"
+    And I apply command "set router isis metric-style narrow" in namespace "r1"
+    And I apply command "set router isis metric-style narrow" in namespace "r2"
+    And I apply command "set router isis metric-style narrow" in namespace "r3"
+    And I apply command "set router isis metric-style narrow" in namespace "d"
+    Then show command "show isis database detail" in namespace "s" should eventually contain "  MT SRv6 Locator: fcbb:bbbb:2::/48 (Metric: 0) Algo: SPF(0) ipv6-unicast"
+    And show command "show isis database detail" in namespace "s" should eventually contain "  MT SRv6 Locator: fcbb:bbbb:5::/48 (Metric: 0) Algo: SPF(0) ipv6-unicast"
+    And show command "show isis database detail" in namespace "s" should eventually contain "  MT SRv6 Locator: fcbb:bbbb:6::/48 (Metric: 0) Algo: SPF(0) ipv6-unicast"
+    And show command "show isis database detail" in namespace "s" should eventually contain "  MT SRv6 Locator: fcbb:bbbb:8::/48 (Metric: 0) Algo: SPF(0) ipv6-unicast"
+    And show command "show isis database detail" in namespace "s" should eventually not contain "  Extended IS Reachability:"
+    When I run "clear isis spf" in namespace "s"
+    And I wait 5 seconds
+    # The repair of s is still promoted.
+    Then kernel route "2001:db8::8" in namespace "s" should eventually contain "mode inline"
+    And kernel route "2001:db8::8" in namespace "s" should eventually contain "segs 2 ["
+    And ping from "s" to "2001:db8::8" should eventually succeed
+    And ping from "e1" to "2001:db8:200::2" should eventually succeed
+
+  Scenario: The End.X SIDs of both topologies have a locator of theirs
+    Given the test topology exists
+    # Back on wide metrics the End.X SIDs are on TLV 22 as well, so the
+    # locators of the base topology have to be there next to those of MT 2.
+    When I apply command "set router isis metric-style wide" in namespace "s"
+    And I apply command "set router isis metric-style wide" in namespace "n1"
+    And I apply command "set router isis metric-style wide" in namespace "n2"
+    And I apply command "set router isis metric-style wide" in namespace "n3"
+    And I apply command "set router isis metric-style wide" in namespace "r1"
+    And I apply command "set router isis metric-style wide" in namespace "r2"
+    And I apply command "set router isis metric-style wide" in namespace "r3"
+    And I apply command "set router isis metric-style wide" in namespace "d"
+    Then show command "show isis database detail" in namespace "s" should eventually contain "  Extended IS Reachability:"
+    And show command "show isis database detail" in namespace "s" should eventually contain "  SRv6 Locator: fcbb:bbbb:5::/48 (Metric: 0) Algo: SPF(0)"
+    And show command "show isis database detail" in namespace "s" should eventually contain "  MT SRv6 Locator: fcbb:bbbb:5::/48 (Metric: 0) Algo: SPF(0) ipv6-unicast"
+    When I run "clear isis spf" in namespace "s"
+    And I wait 5 seconds
+    # The repair of s is still promoted.
+    Then kernel route "2001:db8::8" in namespace "s" should eventually contain "mode inline"
+    And kernel route "2001:db8::8" in namespace "s" should eventually contain "segs 2 ["
+    And ping from "s" to "2001:db8::8" should eventually succeed
+    And ping from "e1" to "2001:db8:200::2" should eventually succeed
+
   Scenario: Teardown topology
     Given the test topology exists
     When I stop zebra-rs in namespace "s"

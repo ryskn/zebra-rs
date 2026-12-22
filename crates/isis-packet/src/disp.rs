@@ -382,16 +382,27 @@ impl Display for IsisTlvAuth {
 }
 
 impl Display for IsisTlvSrv6 {
+    /// One "SRv6 Locator:" line per locator with its sub-TLVs below. The
+    /// locators of a topology other than the base one (MTID 0) read "MT
+    /// SRv6 Locator:" and end in the topology's name, as the MT IPv6
+    /// Reachability lines do.
     fn fmt(&self, f: &mut Formatter<'_>) -> Result {
         for (pos, locator) in self.locators.iter().enumerate() {
             if pos != 0 {
                 writeln!(f)?;
             }
+            let mtid = self.flags.mtid();
             write!(
                 f,
-                "  SRv6 Locator: {} (Metric: {}) Algo: {}",
-                locator.locator, locator.metric, locator.algo
+                "  {}SRv6 Locator: {} (Metric: {}) Algo: {}",
+                if mtid == 0 { "" } else { "MT " },
+                locator.locator,
+                locator.metric,
+                locator.algo
             )?;
+            if mtid != 0 {
+                write!(f, " {}", crate::prefix_disp::mt_topology_name(mtid))?;
+            }
             for sub in locator.subs.iter() {
                 write!(f, "\n{}", sub)?;
             }

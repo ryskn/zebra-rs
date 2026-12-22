@@ -1,8 +1,8 @@
 use isis_packet::neigh::IsisSubSrv6EndXSid;
 use isis_packet::prefix::Srv6TlvFlags;
 use isis_packet::{
-    Behavior, IsisLsp, IsisLspId, IsisTlvExtIsReach, IsisTlvExtIsReachEntry, IsisTlvSrv6,
-    Srv6Locator,
+    Behavior, IsisLsp, IsisLspId, IsisTlvExtIsReach, IsisTlvExtIsReachEntry, IsisTlvMtIsReach,
+    IsisTlvSrv6, MultiTopologyId, Srv6Locator,
 };
 
 use super::*;
@@ -42,23 +42,31 @@ fn locators(mtid: u16, locators: &[(Algo, &str)]) -> IsisTlv {
     })
 }
 
-/// The End.X SID that `srv6_endx_sid_for_link` picks for the link from
-/// router 9 to router 8, when router 9's LSP carries `end_xs` on that
-/// link and `srv6` as its SRv6 Locator TLVs.
-fn picked(
-    end_xs: Vec<neigh::IsisSubTlv>,
-    srv6: Vec<IsisTlv>,
-    want: Option<u8>,
-) -> Option<Ipv6Addr> {
+fn is_reach(end_xs: Vec<neigh::IsisSubTlv>) -> IsisTlvExtIsReachEntry {
+    IsisTlvExtIsReachEntry {
+        neighbor_id: IsisNeighborId::from_sys_id(&sys(8), 0),
+        metric: 10,
+        subs: end_xs,
+    }
+}
+
+fn base_reach(end_xs: Vec<neigh::IsisSubTlv>) -> IsisTlv {
+    IsisTlv::ExtIsReach(IsisTlvExtIsReach {
+        entries: vec![is_reach(end_xs)],
+    })
+}
+
+fn mt2_reach(end_xs: Vec<neigh::IsisSubTlv>) -> IsisTlv {
+    IsisTlv::MtIsReach(IsisTlvMtIsReach {
+        mt: MultiTopologyId::from(2),
+        entries: vec![is_reach(end_xs)],
+    })
+}
+
+/// The End.X SID that `srv6_endx_sid_for_link` picks in `topology` for
+/// the link from router 9 to router 8, when router 9's LSP carries `tlvs`.
+fn picked_in(topology: ReachTopology, tlvs: Vec<IsisTlv>, want: Option<u8>) -> Option<Ipv6Addr> {
     let key = IsisLspId::new(sys(9), 0, 0);
-    let mut tlvs = vec![IsisTlv::ExtIsReach(IsisTlvExtIsReach {
-        entries: vec![IsisTlvExtIsReachEntry {
-            neighbor_id: IsisNeighborId::from_sys_id(&sys(8), 0),
-            metric: 10,
-            subs: end_xs,
-        }],
-    })];
-    tlvs.extend(srv6);
     let lsp = IsisLsp {
         lsp_id: key,
         hold_time: 1200,
@@ -70,7 +78,19 @@ fn picked(
     let from = isis.lsp_map.get_mut(&Level::L2).get_sys(&sys(9));
     let to = isis.lsp_map.get_mut(&Level::L2).get_sys(&sys(8));
     let top = isis.top();
-    srv6_endx_sid_for_link(&top, Level::L2, from, to, None, want).map(|info| info.sid)
+    srv6_endx_sid_for_link(&top, Level::L2, topology, from, to, None, want).map(|info| info.sid)
+}
+
+/// [`picked_in`] the base topology, with `end_xs` on router 9's TLV 22
+/// entry and `srv6` as its SRv6 Locator TLVs.
+fn picked(
+    end_xs: Vec<neigh::IsisSubTlv>,
+    srv6: Vec<IsisTlv>,
+    want: Option<u8>,
+) -> Option<Ipv6Addr> {
+    let mut tlvs = vec![base_reach(end_xs)];
+    tlvs.extend(srv6);
+    picked_in(ReachTopology::Base, tlvs, want)
 }
 
 /// RFC 9352 §8: an End.X SID inside a locator of its algorithm is used.
@@ -148,9 +168,8 @@ async fn rfc9352_8_flex_algo_endx_sid_inside_its_locator_is_used() {
     assert_eq!(got, Some("2001:db8:a:e000::".parse().unwrap()));
 }
 
-/// RFC 9352 §8: the locator must match the topology. The End.X SIDs read
-/// here are those of the base topology (MTID 0), so a locator advertised
-/// only for MTID 2 does not cover them.
+/// RFC 9352 §8: the locator must match the topology. A locator advertised
+/// only for MTID 2 does not cover an End.X SID of the base topology.
 #[tokio::test]
 async fn rfc9352_8_endx_sid_needs_a_locator_of_its_topology() {
     let got = picked(
@@ -159,4 +178,50 @@ async fn rfc9352_8_endx_sid_needs_a_locator_of_its_topology() {
         None,
     );
     assert_eq!(got, None);
+}
+
+/// RFC 9352 §8: End.X SIDs "inherit the topology from the associated
+/// neighbor advertisement". A repair of MT 2 takes the End.X SID of the
+/// TLV 222 entry, inside a locator of MTID 2, and one of the base
+/// topology takes that of TLV 22.
+#[tokio::test]
+async fn rfc9352_8_each_topology_reads_its_own_endx_sid() {
+    let tlvs = vec![
+        base_reach(vec![end_x(Algo::Spf, "2001:db8:9:e000::")]),
+        mt2_reach(vec![end_x(Algo::Spf, "2001:db8:a:e000::")]),
+        locators(0, &[(Algo::Spf, "2001:db8:9::/48")]),
+        locators(2, &[(Algo::Spf, "2001:db8:a::/48")]),
+    ];
+    assert_eq!(
+        picked_in(ReachTopology::Mt2, tlvs.clone(), None),
+        Some("2001:db8:a:e000::".parse().unwrap())
+    );
+    assert_eq!(
+        picked_in(ReachTopology::Base, tlvs, None),
+        Some("2001:db8:9:e000::".parse().unwrap())
+    );
+}
+
+/// RFC 9352 §8: a router that advertises SRv6 for MT 2 and nothing for
+/// the base topology still has its End.X SID used in a repair of MT 2.
+#[tokio::test]
+async fn rfc9352_8_endx_sid_only_in_mt2_is_used() {
+    let tlvs = vec![
+        mt2_reach(vec![end_x(Algo::Spf, "2001:db8:9:e000::")]),
+        locators(2, &[(Algo::Spf, "2001:db8:9::/48")]),
+    ];
+    assert_eq!(
+        picked_in(ReachTopology::Mt2, tlvs, None),
+        Some("2001:db8:9:e000::".parse().unwrap())
+    );
+}
+
+/// RFC 9352 §8: a locator of MTID 0 does not cover an End.X SID of MT 2.
+#[tokio::test]
+async fn rfc9352_8_mt2_endx_sid_needs_an_mt2_locator() {
+    let tlvs = vec![
+        mt2_reach(vec![end_x(Algo::Spf, "2001:db8:9:e000::")]),
+        locators(0, &[(Algo::Spf, "2001:db8:9::/48")]),
+    ];
+    assert_eq!(picked_in(ReachTopology::Mt2, tlvs, None), None);
 }

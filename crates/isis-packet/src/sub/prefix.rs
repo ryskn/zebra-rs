@@ -1945,6 +1945,32 @@ mod tests {
         assert_eq!(parsed.flags.mtid(), 2);
     }
 
+    /// The locators of a topology other than the base one say which it is.
+    #[test]
+    fn srv6_locators_of_mt2_are_shown_with_their_topology() {
+        let shown = |mtid| {
+            IsisTlvSrv6 {
+                flags: Srv6TlvFlags::new().with_mtid(mtid),
+                locators: vec![Srv6Locator {
+                    metric: 0,
+                    flags: 0,
+                    algo: Algo::Spf,
+                    locator: "2001:db8:1::/48".parse().unwrap(),
+                    subs: Vec::new(),
+                }],
+            }
+            .to_string()
+        };
+        assert_eq!(
+            shown(0),
+            "  SRv6 Locator: 2001:db8:1::/48 (Metric: 0) Algo: SPF(0)"
+        );
+        assert_eq!(
+            shown(2),
+            "  MT SRv6 Locator: 2001:db8:1::/48 (Metric: 0) Algo: SPF(0) ipv6-unicast"
+        );
+    }
+
     /// A prefix whose up/down bit is set says so, at the end of its
     /// metric, as a narrow entry does: it came down from level 2. One
     /// whose bit is clear prints as before.
